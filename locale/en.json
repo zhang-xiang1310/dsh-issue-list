@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Issue List",
+    "description": "Records unresolved, leftover, and latent project issues through a no-op tool and lists them per conversation in the right sidebar."
+  }
+}

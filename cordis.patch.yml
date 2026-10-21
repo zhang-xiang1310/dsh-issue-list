@@ -1,0 +1,3 @@
+- insert:
+    - id: dsh-issue-list
+      name: '@local/dsh-issue-list'
