@@ -13,7 +13,7 @@ window.__ModuleLoader__.load({
       medium: { label: '中', color: 'var(--dsw-alias-state-warn-primary)' },
       low: { label: '低', color: 'var(--dsw-alias-state-idle-primary)' },
     }
-    const STATUS = { unresolved: '未解决', legacy: '遗留', latent: '潜在' }
+    const STATUS = { unresolved: '未修复', legacy: '遗留', latent: '潜在' }
     const SEVERITY_ORDER = { high: 0, medium: 1, low: 2 }
 
     function severityRank(value) {
@@ -166,7 +166,7 @@ window.__ModuleLoader__.load({
               },
             },
             h('div', { style: { color: 'var(--dsw-alias-label-primary)', fontSize: '13px' } }, '本会话还没有问题记录'),
-            h('div', null, '智能体发现遗留或潜在问题时会登记到这里。'),
+            h('div', null, '智能体发现问题但没有修复时，会登记到这里。'),
           ),
         )
       }
@@ -336,7 +336,7 @@ window.__ModuleLoader__.load({
               {
                 order: 30,
                 title: () => '问题清单',
-                description: () => '查看本会话由模型记录的遗留与潜在问题。',
+                description: () => '查看本会话中发现但未修复的问题。',
                 icon: IssuesIcon,
               },
             ],
