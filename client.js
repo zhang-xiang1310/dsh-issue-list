@@ -50,37 +50,46 @@ window.__ModuleLoader__.load({
     function readIssues(nodes) {
       const out = []
       if (!Array.isArray(nodes)) return out
-      for (const node of nodes) {
-        if (node === null || typeof node !== 'object') continue
-        // A settled Tool node carries the call under `call`; a running one carries it at the top level.
-        const call = node.call !== null && typeof node.call === 'object' ? node.call : null
-        const name = call !== null && typeof call.name === 'string' ? call.name : node.name
-        if (name !== TOOL_NAME) continue
+      for (const node of nodes) collectIssues(node, out)
+      return out
+    }
+
+    /** Visits one Tool node and every nested PTC sub-call it carries. */
+    function collectIssues(node, out) {
+      if (node === null || typeof node !== 'object') return
+      // A settled Tool node carries the call under `call`; a running one carries it at the top level.
+      const call = node.call !== null && typeof node.call === 'object' ? node.call : null
+      const name = call !== null && typeof call.name === 'string' ? call.name : node.name
+      if (name === TOOL_NAME) {
         const argsRaw = call !== null && typeof call.argsRaw === 'string' ? call.argsRaw : node.argsRaw
-        if (typeof argsRaw !== 'string') continue
-        let args
-        try {
-          args = JSON.parse(argsRaw)
-        } catch {
-          continue
-        }
-        if (args === null || typeof args !== 'object' || !Array.isArray(args.items)) continue
-        for (const item of args.items) {
-          if (item === null || typeof item !== 'object') continue
-          const title = text(item.title)
-          if (title === '') continue
-          out.push({
-            key: String(node.callId) + ':' + out.length,
-            title,
-            severity: item.severity,
-            status: item.status,
-            where: text(item.where),
-            detail: text(item.detail),
-            fix: text(item.fix),
-          })
+        if (typeof argsRaw === 'string') {
+          let args
+          try {
+            args = JSON.parse(argsRaw)
+          } catch {
+            args = null
+          }
+          if (args !== null && typeof args === 'object' && Array.isArray(args.items)) {
+            for (const item of args.items) {
+              if (item === null || typeof item !== 'object') continue
+              const title = text(item.title)
+              if (title === '') continue
+              out.push({
+                key: String(node.callId) + ':' + out.length,
+                title,
+                severity: item.severity,
+                status: item.status,
+                where: text(item.where),
+                detail: text(item.detail),
+                fix: text(item.fix),
+              })
+            }
+          }
         }
       }
-      return out
+      if (Array.isArray(node.subCalls)) {
+        for (const child of node.subCalls) collectIssues(child, out)
+      }
     }
 
     function IssuesIcon() {
