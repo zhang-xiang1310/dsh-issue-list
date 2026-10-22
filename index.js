@@ -53,6 +53,26 @@ const DESCRIPTION = [
   '已经修复的问题不要记录。登记后问题已经显示在清单中，你不需要在回复里重复罗列，也不要再次提及。',
 ].join('')
 
+const READ_DESCRIPTION =
+  '读取本会话已在「问题清单」中登记的问题，只读，不修改任何条目。返回每条的标题、严重程度、状态、位置、详情和建议；已被用户从清单移除的条目不返回。登记新问题前先调用，可以避免重复登记同一个问题。'
+
+const SEVERITY_LABEL = { high: '高', medium: '中', low: '低' }
+const STATUS_LABEL = { unresolved: '未修复', legacy: '遗留', latent: '潜在' }
+
+function renderIssues(items) {
+  if (items.length === 0) return '本会话还没有登记问题。'
+  const lines = [`本会话共 ${items.length} 条问题：`]
+  items.forEach((item, index) => {
+    const severity = SEVERITY_LABEL[item.severity] ?? item.severity
+    const status = STATUS_LABEL[item.status] ?? item.status
+    lines.push(`${index + 1}. [${severity}·${status}] ${item.title}`)
+    if (item.where !== '') lines.push(`   位置：${item.where}`)
+    if (item.detail !== '') lines.push(`   详情：${item.detail}`)
+    if (item.fix !== '') lines.push(`   建议：${item.fix}`)
+  })
+  return lines.join('\n')
+}
+
 /* ------------------------------------------------------------------ *
  * Wire helpers (same conventions as every other /xxx/api bundle route).
  * ------------------------------------------------------------------ */
@@ -195,6 +215,60 @@ export function apply(ctx) {
         },
       }),
     'issue-list: report_issues',
+  )
+
+  ctx.effect(
+    () =>
+      ctx.tools.register({
+        name: 'list_issues',
+        description: READ_DESCRIPTION,
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {},
+        },
+        output: {
+          schema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              items: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    title: { type: 'string' },
+                    severity: { type: 'string', enum: ['high', 'medium', 'low'] },
+                    status: { type: 'string', enum: ['unresolved', 'legacy', 'latent'] },
+                    where: { type: 'string' },
+                    detail: { type: 'string' },
+                    fix: { type: 'string' },
+                  },
+                  required: ['title', 'severity', 'status', 'where', 'detail', 'fix'],
+                },
+              },
+            },
+            required: ['items'],
+          },
+          render: (_args, value) => [{ type: 'text', text: renderIssues(value.items) }],
+        },
+        async execute(_args, exec) {
+          const sessionId = typeof exec?.agent?.id === 'string' ? exec.agent.id : ''
+          if (sessionId === '') throw new Error('list_issues 需要在某个会话内调用，无法确定会话 ID')
+          return {
+            items: store.list(sessionId).items.map(item => ({
+              title: item.title,
+              severity: item.severity,
+              status: item.status,
+              where: item.where,
+              detail: item.detail,
+              fix: item.fix,
+            })),
+          }
+        },
+      }),
+    'issue-list: list_issues',
   )
 
   ctx.effect(
