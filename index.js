@@ -7,40 +7,21 @@
  *
  * Rows are never removed: "delete" sets `deleted = 1` and the panel only lists
  * `deleted = 0`. The database lives under `$DSH_HOME/plugin-data/records.db`,
- * shared with the conversation-manager bundle (each owns its own table).
+ * shared with the conversation-manager bundle, which owns its own tables.
+ * Schema, ownership and version handling live in `./store.js`.
  */
 
-import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+
+import { openIssueStore } from './store.js'
 
 export const inject = ['tools', 'webServer']
 
 const API_PREFIX = '/dsh-issues/api'
 const API_MATCH = '/dsh-issues/api/'
 const MAX_BODY_BYTES = 4 * 1024 * 1024
-
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS issues (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  session_id TEXT NOT NULL,
-  title TEXT NOT NULL,
-  severity TEXT NOT NULL DEFAULT 'medium',
-  status TEXT NOT NULL DEFAULT 'unresolved',
-  where_ TEXT NOT NULL DEFAULT '',
-  detail TEXT NOT NULL DEFAULT '',
-  fix TEXT NOT NULL DEFAULT '',
-  created_at INTEGER NOT NULL,
-  deleted INTEGER NOT NULL DEFAULT 0,
-  deleted_at INTEGER
-);
-CREATE INDEX IF NOT EXISTS issues_session ON issues (session_id, deleted);
-CREATE TABLE IF NOT EXISTS issue_sessions (
-  session_id TEXT PRIMARY KEY,
-  backfilled INTEGER NOT NULL DEFAULT 0
-);
-`
 
 const ITEM_SCHEMA = {
   type: 'object',
@@ -153,7 +134,7 @@ function isTrustedApiRequest(request) {
 }
 
 /* ------------------------------------------------------------------ *
- * Store location and row mapping.
+ * Store location.
  * ------------------------------------------------------------------ */
 
 function dshHome() {
@@ -165,88 +146,20 @@ function databasePath() {
   return join(dshHome(), 'plugin-data', 'records.db')
 }
 
-function text(value) {
-  return typeof value === 'string' ? value.trim() : ''
-}
-
-const SEVERITIES = new Set(['high', 'medium', 'low'])
-const STATUSES = new Set(['unresolved', 'legacy', 'latent'])
-
-function normalizeItem(item) {
-  if (item === null || typeof item !== 'object') return undefined
-  const title = text(item.title)
-  if (title === '') return undefined
-  return {
-    title,
-    severity: SEVERITIES.has(item.severity) ? item.severity : 'medium',
-    status: STATUSES.has(item.status) ? item.status : 'unresolved',
-    where: text(item.where),
-    detail: typeof item.detail === 'string' ? item.detail : '',
-    fix: typeof item.fix === 'string' ? item.fix : '',
+function requireSessionId(payload) {
+  const sessionId = payload !== null && typeof payload === 'object' ? payload.sessionId : undefined
+  if (typeof sessionId !== 'string' || sessionId.trim() === '') {
+    throw new ApiError('bad-request', 'sessionId is required')
   }
+  return sessionId
 }
 
 export function apply(ctx) {
   const target = databasePath()
   mkdirSync(dirname(target), { recursive: true })
-  const db = new DatabaseSync(target)
-  db.exec('PRAGMA journal_mode = WAL')
-  db.exec('PRAGMA busy_timeout = 3000')
-  db.exec(SCHEMA)
+  const store = openIssueStore(target)
 
-  ctx.effect(
-    () => () => {
-      try {
-        db.close()
-      } catch {
-        /* already closed */
-      }
-    },
-    'issue-list: database',
-  )
-
-  const insert = db.prepare(
-    'INSERT INTO issues (session_id, title, severity, status, where_, detail, fix, created_at, deleted, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-  )
-  const selectVisible = db.prepare(
-    'SELECT id, title, severity, status, where_ AS "where", detail, fix FROM issues WHERE session_id = ? AND deleted = 0 ORDER BY CASE severity WHEN \'high\' THEN 0 WHEN \'medium\' THEN 1 WHEN \'low\' THEN 2 ELSE 3 END, id',
-  )
-  const countSession = db.prepare('SELECT COUNT(*) AS total FROM issues WHERE session_id = ?')
-  const softDelete = db.prepare('UPDATE issues SET deleted = 1, deleted_at = ? WHERE id = ? AND deleted = 0')
-  const selectBackfilled = db.prepare('SELECT backfilled FROM issue_sessions WHERE session_id = ?')
-  const markBackfilled = db.prepare(
-    'INSERT INTO issue_sessions (session_id, backfilled) VALUES (?, 1) ON CONFLICT(session_id) DO UPDATE SET backfilled = 1',
-  )
-  const selectTitles = db.prepare('SELECT title FROM issues WHERE session_id = ?')
-
-  function storedItems(sessionId) {
-    return selectVisible.all(sessionId).map(row => ({
-      id: Number(row.id),
-      title: row.title,
-      severity: row.severity,
-      status: row.status,
-      where: row.where ?? '',
-      detail: row.detail ?? '',
-      fix: row.fix ?? '',
-    }))
-  }
-
-  function withTransaction(run) {
-    db.exec('BEGIN')
-    try {
-      const value = run()
-      db.exec('COMMIT')
-      return value
-    } catch (error) {
-      db.exec('ROLLBACK')
-      throw error
-    }
-  }
-
-  function isBackfilled(sessionId) {
-    const row = selectBackfilled.get(sessionId)
-    return row !== undefined && Number(row.backfilled) === 1
-  }
+  ctx.effect(() => () => store.close(), 'issue-list: database')
 
   ctx.effect(
     () =>
@@ -277,27 +190,8 @@ export function apply(ctx) {
         async execute(args, exec) {
           const sessionId = typeof exec?.agent?.id === 'string' ? exec.agent.id : ''
           if (sessionId === '') throw new Error('report_issues 需要在某个会话内调用，无法确定会话 ID')
-          const raw = args !== null && typeof args === 'object' && Array.isArray(args.items) ? args.items : []
-          const items = raw.map(normalizeItem).filter(item => item !== undefined)
-          if (items.length === 0) return { recorded: 0 }
-          const now = Date.now()
-          withTransaction(() => {
-            for (const item of items) {
-              insert.run(
-                sessionId,
-                item.title,
-                item.severity,
-                item.status,
-                item.where,
-                item.detail,
-                item.fix,
-                now,
-                0,
-                null,
-              )
-            }
-          })
-          return { recorded: items.length }
+          const items = args !== null && typeof args === 'object' && Array.isArray(args.items) ? args.items : []
+          return { recorded: store.record(sessionId, items) }
         },
       }),
     'issue-list: report_issues',
@@ -327,57 +221,21 @@ export function apply(ctx) {
             const payload = await readJsonBody(req)
             let value
             switch (method) {
-              case 'list': {
-                const sessionId = requireSessionId(payload)
-                value = {
-                  items: storedItems(sessionId),
-                  total: Number(countSession.get(sessionId).total),
-                  backfilled: isBackfilled(sessionId),
-                }
+              case 'list':
+                value = store.list(requireSessionId(payload))
                 break
-              }
               case 'delete': {
                 const id = Number(payload.id)
                 if (!Number.isInteger(id) || id <= 0) throw new ApiError('bad-request', 'id must be a positive integer')
-                const result = softDelete.run(Date.now(), id)
-                value = { deleted: Number(result.changes) }
+                value = { deleted: store.remove(id) }
                 break
               }
-              case 'import': {
-                const sessionId = requireSessionId(payload)
-                const incoming = Array.isArray(payload.items) ? payload.items : []
-                if (isBackfilled(sessionId)) {
-                  value = { imported: 0, backfilled: true }
-                  break
-                }
-                const known = new Set(selectTitles.all(sessionId).map(row => row.title))
-                const now = Date.now()
-                let imported = 0
-                withTransaction(() => {
-                  for (const entry of incoming) {
-                    const item = normalizeItem(entry)
-                    if (item === undefined || known.has(item.title)) continue
-                    known.add(item.title)
-                    const removed = entry !== null && typeof entry === 'object' && entry.deleted === true
-                    insert.run(
-                      sessionId,
-                      item.title,
-                      item.severity,
-                      item.status,
-                      item.where,
-                      item.detail,
-                      item.fix,
-                      now,
-                      removed ? 1 : 0,
-                      removed ? now : null,
-                    )
-                    imported += 1
-                  }
-                  markBackfilled.run(sessionId)
-                })
-                value = { imported, backfilled: true }
+              case 'import':
+                value = store.backfill(
+                  requireSessionId(payload),
+                  Array.isArray(payload.items) ? payload.items : [],
+                )
                 break
-              }
               default:
                 throw new ApiError('not-found', `unknown issue-list API method "${method}"`, 404)
             }
@@ -389,12 +247,4 @@ export function apply(ctx) {
       }),
     'issue-list: /dsh-issues/api routes',
   )
-}
-
-function requireSessionId(payload) {
-  const sessionId = payload !== null && typeof payload === 'object' ? payload.sessionId : undefined
-  if (typeof sessionId !== 'string' || sessionId.trim() === '') {
-    throw new ApiError('bad-request', 'sessionId is required')
-  }
-  return sessionId
 }
