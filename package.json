@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-issue-list",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Records project issues with a no-op tool and renders them in a right-sidebar tab.",
+  "description": "Stores issues the agent found but did not fix in a local SQLite database and renders them in a right-sidebar tab.",
   "type": "module",
   "main": "index.js",
   "icon": "icon.svg",

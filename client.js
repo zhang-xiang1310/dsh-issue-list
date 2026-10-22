@@ -6,7 +6,9 @@ window.__ModuleLoader__.load({
 
     const TAB_ID = 'issues'
     const TOOL_NAME = 'report_issues'
-    const STORAGE_PREFIX = 'dsh-issue-list:hidden:'
+    const API = '/dsh-issues/api/'
+    /** Only read once, to migrate pre-database hidden keys; never written again. */
+    const LEGACY_PREFIX = 'dsh-issue-list:hidden:'
 
     const SEVERITY = {
       high: { label: '高', color: 'var(--dsw-alias-state-error-primary)' },
@@ -14,21 +16,46 @@ window.__ModuleLoader__.load({
       low: { label: '低', color: 'var(--dsw-alias-state-idle-primary)' },
     }
     const STATUS = { unresolved: '未修复', legacy: '遗留', latent: '潜在' }
-    const SEVERITY_ORDER = { high: 0, medium: 1, low: 2 }
-
-    function severityRank(value) {
-      const rank = SEVERITY_ORDER[value]
-      return rank === undefined ? 3 : rank
-    }
 
     function text(value) {
       return typeof value === 'string' && value.trim() !== '' ? value.trim() : ''
     }
 
-    function loadHidden(sessionId) {
+    function messageOf(error) {
+      if (error instanceof Error && error.message !== '') return error.message
+      if (error && typeof error.message === 'string' && error.message !== '') return error.message
+      if (typeof error === 'string' && error !== '') return error
+      return '未知错误'
+    }
+
+    async function callApi(method, payload) {
+      let response
+      try {
+        response = await fetch(API + method, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload ?? {}),
+        })
+      } catch (error) {
+        throw new Error('无法连接问题清单服务：' + messageOf(error))
+      }
+      let body
+      try {
+        body = await response.json()
+      } catch {
+        body = null
+      }
+      if (!response.ok || body === null || body.ok !== true) {
+        const reason = body !== null && body.error && typeof body.error.message === 'string' ? body.error.message : 'HTTP ' + response.status
+        throw new Error(reason)
+      }
+      return body.value
+    }
+
+    function readLegacyHidden(sessionId) {
       if (typeof sessionId !== 'string' || sessionId === '') return new Set()
       try {
-        const raw = window.localStorage.getItem(STORAGE_PREFIX + sessionId)
+        const raw = window.localStorage.getItem(LEGACY_PREFIX + sessionId)
         if (raw === null) return new Set()
         const parsed = JSON.parse(raw)
         return new Set(Array.isArray(parsed) ? parsed.filter((key) => typeof key === 'string') : [])
@@ -37,16 +64,16 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function saveHidden(sessionId, hidden) {
+    function clearLegacyHidden(sessionId) {
       if (typeof sessionId !== 'string' || sessionId === '') return
       try {
-        window.localStorage.setItem(STORAGE_PREFIX + sessionId, JSON.stringify(Array.from(hidden)))
+        window.localStorage.removeItem(LEGACY_PREFIX + sessionId)
       } catch {
         /* storage unavailable */
       }
     }
 
-    /** Reads this conversation's `report_issues` calls in log order; every call appends its items. */
+    /** Reads this conversation's `report_issues` calls in log order; used only for the one-time migration. */
     function readIssues(nodes) {
       const out = []
       if (!Array.isArray(nodes)) return out
@@ -104,26 +131,62 @@ window.__ModuleLoader__.load({
     }
 
     function IssuesTab(props) {
+      const sessionId = props.sessionId
       const [openKeys, setOpenKeys] = React.useState(() => new Set())
-      const [hidden, setHidden] = React.useState(() => loadHidden(props.sessionId))
+      const [items, setItems] = React.useState([])
+      const [phase, setPhase] = React.useState('loading')
+      const [error, setError] = React.useState(null)
+      const [opError, setOpError] = React.useState(null)
+
       let nodes
       try {
         nodes = typeof props.useChat === 'function' ? props.useChat((state) => (state && state.legacy ? state.legacy.nodes : undefined)) : undefined
       } catch {
         nodes = undefined
       }
-      const items = React.useMemo(() => readIssues(nodes), [nodes])
-      const visible = React.useMemo(
-        () =>
-          items
-            .filter((item) => !hidden.has(item.key))
-            .sort((left, right) => severityRank(left.severity) - severityRank(right.severity)),
-        [items, hidden],
-      )
+      const nodesRef = React.useRef(undefined)
+      nodesRef.current = nodes
+      const nodeCount = Array.isArray(nodes) ? nodes.length : 0
+
+      const load = React.useCallback(async () => {
+        if (typeof sessionId !== 'string' || sessionId === '') {
+          setItems([])
+          setPhase('ready')
+          return
+        }
+        try {
+          let value = await callApi('list', { sessionId })
+          if (value.backfilled !== true) {
+            const fromLog = readIssues(nodesRef.current)
+            if (fromLog.length > 0) {
+              const legacyHidden = readLegacyHidden(sessionId)
+              const payload = fromLog.map((item) => ({
+                title: item.title,
+                severity: item.severity,
+                status: item.status,
+                where: item.where,
+                detail: item.detail,
+                fix: item.fix,
+                deleted: legacyHidden.has(item.key),
+              }))
+              await callApi('import', { sessionId, items: payload })
+              clearLegacyHidden(sessionId)
+              value = await callApi('list', { sessionId })
+            }
+          }
+          setItems(Array.isArray(value.items) ? value.items : [])
+          setPhase('ready')
+          setError(null)
+        } catch (failure) {
+          setItems([])
+          setPhase('error')
+          setError(messageOf(failure))
+        }
+      }, [sessionId])
 
       React.useEffect(() => {
-        saveHidden(props.sessionId, hidden)
-      }, [props.sessionId, hidden])
+        load()
+      }, [load, nodeCount])
 
       const toggle = (key) => {
         setOpenKeys((prev) => {
@@ -134,12 +197,15 @@ window.__ModuleLoader__.load({
         })
       }
 
-      const remove = (key) => {
-        setHidden((prev) => {
-          const next = new Set(prev)
-          next.add(key)
-          return next
-        })
+      const remove = async (item) => {
+        setOpError(null)
+        setItems((prev) => prev.filter((entry) => entry.id !== item.id))
+        try {
+          await callApi('delete', { id: item.id })
+        } catch (failure) {
+          setOpError('删除失败：' + messageOf(failure))
+          await load()
+        }
       }
 
       const container = {
@@ -154,10 +220,67 @@ window.__ModuleLoader__.load({
         fontSize: '13px',
       }
 
-      if (visible.length === 0) {
+      const notice = (content) =>
+        h(
+          'div',
+          {
+            role: 'alert',
+            style: {
+              border: '1px solid var(--dsw-alias-state-error-primary)',
+              borderRadius: '8px',
+              padding: '6px 8px',
+              color: 'var(--dsw-alias-state-error-primary)',
+              fontSize: '12px',
+              lineHeight: '18px',
+              wordBreak: 'break-word',
+            },
+          },
+          content,
+        )
+
+      if (phase === 'error') {
         return h(
           'div',
           { style: container },
+          h(
+            'div',
+            {
+              style: {
+                flex: '1',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '6px',
+                padding: '24px 8px',
+                textAlign: 'center',
+                color: 'var(--dsw-alias-label-secondary)',
+                fontSize: '12px',
+              },
+            },
+            h('div', { style: { color: 'var(--dsw-alias-label-primary)', fontSize: '13px' } }, '读取问题清单失败'),
+            h('div', { style: { wordBreak: 'break-word' } }, error === null ? '' : error),
+          ),
+        )
+      }
+
+      if (phase === 'loading') {
+        return h(
+          'div',
+          { style: container },
+          h(
+            'div',
+            { style: { padding: '24px 8px', textAlign: 'center', color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' } },
+            '正在读取问题清单…',
+          ),
+        )
+      }
+
+      if (items.length === 0) {
+        return h(
+          'div',
+          { style: container },
+          opError === null ? null : notice(opError),
           h(
             'div',
             {
@@ -183,6 +306,7 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         { style: container },
+        opError === null ? null : notice(opError),
         h(
           'div',
           {
@@ -195,12 +319,12 @@ window.__ModuleLoader__.load({
               fontSize: '11px',
             },
           },
-          h('span', null, visible.length + ' 条'),
+          h('span', null, items.length + ' 条'),
           h('span', { style: { opacity: 0.6 } }, '·'),
           h('span', null, '由模型记录'),
         ),
-        visible.map((item) => {
-          const open = openKeys.has(item.key)
+        items.map((item) => {
+          const open = openKeys.has(item.id)
           const sev = SEVERITY[item.severity] || {
             label: typeof item.severity === 'string' ? item.severity : '—',
             color: 'var(--dsw-alias-label-secondary)',
@@ -209,7 +333,7 @@ window.__ModuleLoader__.load({
           return h(
             'div',
             {
-              key: item.key,
+              key: item.id,
               style: {
                 border: '1px solid var(--dsw-alias-border-l1)',
                 borderRadius: '8px',
@@ -224,7 +348,7 @@ window.__ModuleLoader__.load({
                 'button',
                 {
                   type: 'button',
-                  onClick: () => toggle(item.key),
+                  onClick: () => toggle(item.id),
                   'aria-expanded': open,
                   style: {
                     display: 'flex',
@@ -265,7 +389,7 @@ window.__ModuleLoader__.load({
                   'aria-label': '删除这条问题',
                   onClick: (event) => {
                     event.stopPropagation()
-                    remove(item.key)
+                    remove(item)
                   },
                   style: {
                     flex: 'none',
