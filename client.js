@@ -208,10 +208,16 @@ window.__ModuleLoader__.load({
         }
       }
 
+      // The pane body is a flex column with `overflow: hidden`, so this element
+      // must take the remaining height and scroll inside it. `height: 100%` with
+      // default content-box sizing made it taller than the pane by its own
+      // padding, which clipped the bottom of the list instead of scrolling it.
       const container = {
-        height: '100%',
+        flex: '1 1 auto',
         minHeight: 0,
+        boxSizing: 'border-box',
         overflowY: 'auto',
+        overflowX: 'hidden',
         padding: '10px 12px 18px',
         display: 'flex',
         flexDirection: 'column',
