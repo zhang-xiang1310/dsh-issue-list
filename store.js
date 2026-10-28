@@ -217,6 +217,43 @@ export function openIssueStore(file) {
       return { imported, backfilled: true }
     },
 
+    /** Visible rows of one session, without database ids, for a JSON export. */
+    exportRows(sessionId) {
+      return selectVisible.all(sessionId).map(row => ({
+        title: row.title,
+        severity: row.severity,
+        status: row.status,
+        where: row.where ?? '',
+        detail: row.detail ?? '',
+        fix: row.fix ?? '',
+      }))
+    },
+
+    /**
+     * Appends rows from an external JSON file. Titles already stored for this
+     * session are skipped, and the log-backfill ledger is left untouched so a
+     * file import never replaces the one-time import of older log entries.
+     */
+    importItems(sessionId, entries) {
+      const known = new Set(selectTitles.all(sessionId).map(row => row.title))
+      const now = Date.now()
+      let imported = 0
+      let skipped = 0
+      withTransaction(() => {
+        for (const entry of entries) {
+          const item = normalizeItem(entry)
+          if (item === undefined || known.has(item.title)) {
+            skipped += 1
+            continue
+          }
+          known.add(item.title)
+          addRow(sessionId, item, false, now)
+          imported += 1
+        }
+      })
+      return { imported, skipped }
+    },
+
     remove(id) {
       return Number(softDeleteStmt.run(Date.now(), id).changes)
     },

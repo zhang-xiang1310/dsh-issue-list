@@ -130,6 +130,28 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** Transfer glyph for the import / export menu. */
+    function TransferIcon() {
+      return h(
+        'svg',
+        { viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': true, fill: 'none' },
+        h('path', {
+          d: 'M5.2 12.8V3.2M2.8 5.6 5.2 3.2l2.4 2.4',
+          stroke: 'currentColor',
+          strokeWidth: 1.3,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        }),
+        h('path', {
+          d: 'M10.8 3.2v9.6M8.4 10.4l2.4 2.4 2.4-2.4',
+          stroke: 'currentColor',
+          strokeWidth: 1.3,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        }),
+      )
+    }
+
     function IssuesTab(props) {
       const sessionId = props.sessionId
       const [openKeys, setOpenKeys] = React.useState(() => new Set())
@@ -137,6 +159,22 @@ window.__ModuleLoader__.load({
       const [phase, setPhase] = React.useState('loading')
       const [error, setError] = React.useState(null)
       const [opError, setOpError] = React.useState(null)
+      const [menuOpen, setMenuOpen] = React.useState(false)
+      const [busy, setBusy] = React.useState(false)
+      const [transferNote, setTransferNote] = React.useState(null)
+      const fileRef = React.useRef(null)
+      const toolbarRef = React.useRef(null)
+
+      React.useEffect(() => {
+        if (!menuOpen) return undefined
+        const closeOnOutside = (event) => {
+          const host = toolbarRef.current
+          if (host !== null && host !== undefined && event.target instanceof Node && host.contains(event.target)) return
+          setMenuOpen(false)
+        }
+        document.addEventListener('pointerdown', closeOnOutside)
+        return () => document.removeEventListener('pointerdown', closeOnOutside)
+      }, [menuOpen])
 
       let nodes
       try {
@@ -208,23 +246,215 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const exportIssues = async () => {
+        setMenuOpen(false)
+        setOpError(null)
+        setTransferNote(null)
+        setBusy(true)
+        try {
+          const value = await callApi('export', { sessionId })
+          setTransferNote('已导出 ' + value.count + ' 条到 ' + value.path)
+        } catch (failure) {
+          setOpError('导出失败：' + messageOf(failure))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const importIssues = async (file) => {
+        setOpError(null)
+        setTransferNote(null)
+        setBusy(true)
+        try {
+          const parsed = JSON.parse(await file.text())
+          const list = Array.isArray(parsed) ? parsed : parsed !== null && typeof parsed === 'object' && Array.isArray(parsed.items) ? parsed.items : null
+          if (list === null) throw new Error('文件里没有 items 数组')
+          const value = await callApi('import-file', { sessionId, items: list })
+          setTransferNote('导入 ' + value.imported + ' 条，跳过重复 ' + value.skipped + ' 条')
+          await load()
+        } catch (failure) {
+          setOpError('导入失败：' + messageOf(failure))
+        } finally {
+          setBusy(false)
+        }
+      }
+
       // The pane body is a flex column with `overflow: hidden`, so this element
-      // must take the remaining height and scroll inside it. `height: 100%` with
-      // default content-box sizing made it taller than the pane by its own
-      // padding, which clipped the bottom of the list instead of scrolling it.
+      // takes the remaining height and splits it: a fixed header row and one
+      // scrolling list below it.
       const container = {
+        flex: '1 1 auto',
+        minHeight: 0,
+        display: 'flex',
+        flexDirection: 'column',
+        color: 'var(--dsw-alias-label-primary)',
+        fontSize: '13px',
+      }
+
+      const scrollBody = {
         flex: '1 1 auto',
         minHeight: 0,
         boxSizing: 'border-box',
         overflowY: 'auto',
         overflowX: 'hidden',
-        padding: '10px 12px 18px',
+        padding: '2px 12px 18px',
         display: 'flex',
         flexDirection: 'column',
         gap: '8px',
-        color: 'var(--dsw-alias-label-primary)',
-        fontSize: '13px',
       }
+
+      const headerBar = {
+        flexShrink: 0,
+        display: 'flex',
+        alignItems: 'center',
+        gap: '6px',
+        padding: '8px 12px 4px',
+        color: 'var(--dsw-alias-label-secondary)',
+        fontSize: '11px',
+      }
+
+      const centerBox = {
+        flex: '1',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: '6px',
+        padding: '24px 8px',
+        textAlign: 'center',
+        color: 'var(--dsw-alias-label-secondary)',
+        fontSize: '12px',
+      }
+
+      const menuItem = (label, onClick) =>
+        h(
+          'button',
+          {
+            type: 'button',
+            role: 'menuitem',
+            disabled: busy,
+            onClick,
+            style: {
+              display: 'block',
+              width: '100%',
+              padding: '6px 8px',
+              border: 0,
+              borderRadius: '6px',
+              background: 'transparent',
+              color: 'var(--dsw-alias-label-primary)',
+              font: 'inherit',
+              fontSize: '12px',
+              textAlign: 'left',
+              cursor: busy ? 'default' : 'pointer',
+            },
+          },
+          label,
+        )
+
+      const toolbar = h(
+        'div',
+        { ref: toolbarRef, style: { position: 'relative', marginLeft: 'auto' } },
+        h(
+          'button',
+          {
+            type: 'button',
+            title: '导入 / 导出',
+            'aria-label': '导入 / 导出',
+            'aria-haspopup': 'menu',
+            'aria-expanded': menuOpen,
+            disabled: busy,
+            onClick: () => setMenuOpen((open) => !open),
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: '24px',
+              height: '24px',
+              padding: 0,
+              border: 0,
+              borderRadius: '6px',
+              background: 'transparent',
+              color: 'var(--dsw-alias-label-secondary)',
+              cursor: busy ? 'default' : 'pointer',
+              opacity: busy ? 0.5 : 1,
+            },
+          },
+          TransferIcon(),
+        ),
+        menuOpen
+          ? h(
+              'div',
+              {
+                role: 'menu',
+                style: {
+                  position: 'absolute',
+                  top: '100%',
+                  right: 0,
+                  zIndex: 20,
+                  marginTop: '4px',
+                  minWidth: '132px',
+                  padding: '4px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '2px',
+                  border: '1px solid var(--dsw-alias-border-l1)',
+                  borderRadius: '8px',
+                  background: 'var(--dsw-alias-bg-layer-1)',
+                  boxShadow: '0 6px 16px rgba(0, 0, 0, 0.18)',
+                },
+              },
+              menuItem('导出 JSON', exportIssues),
+              menuItem('导入 JSON', () => {
+                setMenuOpen(false)
+                const input = fileRef.current
+                if (input !== null && input !== undefined) input.click()
+              }),
+            )
+          : null,
+        h('input', {
+          ref: fileRef,
+          type: 'file',
+          accept: '.json,application/json',
+          style: { display: 'none' },
+          onChange: (event) => {
+            const file = event.target.files && event.target.files[0]
+            event.target.value = ''
+            if (file) importIssues(file)
+          },
+        }),
+      )
+
+      /** One frame for every state, so the transfer button is reachable even when the list is empty. */
+      const shell = (...content) =>
+        h(
+          'div',
+          { style: container },
+          h(
+            'div',
+            { style: headerBar },
+            h('span', null, items.length + ' 条'),
+            h('span', { style: { opacity: 0.6 } }, '·'),
+            h('span', null, '由模型记录'),
+            toolbar,
+          ),
+          transferNote === null
+            ? null
+            : h(
+                'div',
+                {
+                  style: {
+                    flexShrink: 0,
+                    padding: '0 12px 6px',
+                    color: 'var(--dsw-alias-label-secondary)',
+                    fontSize: '11px',
+                    lineHeight: '16px',
+                    wordBreak: 'break-all',
+                  },
+                },
+                transferNote,
+              ),
+          h('div', { style: scrollBody }, ...content),
+        )
 
       const notice = (content) =>
         h(
@@ -246,25 +476,10 @@ window.__ModuleLoader__.load({
         )
 
       if (phase === 'error') {
-        return h(
-          'div',
-          { style: container },
+        return shell(
           h(
             'div',
-            {
-              style: {
-                flex: '1',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '6px',
-                padding: '24px 8px',
-                textAlign: 'center',
-                color: 'var(--dsw-alias-label-secondary)',
-                fontSize: '12px',
-              },
-            },
+            { style: centerBox },
             h('div', { style: { color: 'var(--dsw-alias-label-primary)', fontSize: '13px' } }, '读取问题清单失败'),
             h('div', { style: { wordBreak: 'break-word' } }, error === null ? '' : error),
           ),
@@ -272,9 +487,7 @@ window.__ModuleLoader__.load({
       }
 
       if (phase === 'loading') {
-        return h(
-          'div',
-          { style: container },
+        return shell(
           h(
             'div',
             { style: { padding: '24px 8px', textAlign: 'center', color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' } },
@@ -284,54 +497,20 @@ window.__ModuleLoader__.load({
       }
 
       if (items.length === 0) {
-        return h(
-          'div',
-          { style: container },
+        return shell(
           opError === null ? null : notice(opError),
           h(
             'div',
-            {
-              style: {
-                flex: '1',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '6px',
-                padding: '24px 8px',
-                textAlign: 'center',
-                color: 'var(--dsw-alias-label-secondary)',
-                fontSize: '12px',
-              },
-            },
+            { style: centerBox },
             h('div', { style: { color: 'var(--dsw-alias-label-primary)', fontSize: '13px' } }, '本会话还没有问题记录'),
             h('div', null, '智能体发现问题但没有修复时，会登记到这里。'),
           ),
         )
       }
 
-      return h(
-        'div',
-        { style: container },
+      return shell(
         opError === null ? null : notice(opError),
-        h(
-          'div',
-          {
-            style: {
-              flexShrink: 0,
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '2px 2px 4px',
-              color: 'var(--dsw-alias-label-secondary)',
-              fontSize: '11px',
-            },
-          },
-          h('span', null, items.length + ' 条'),
-          h('span', { style: { opacity: 0.6 } }, '·'),
-          h('span', null, '由模型记录'),
-        ),
-        items.map((item) => {
+        ...items.map((item) => {
           const open = openKeys.has(item.id)
           const sev = SEVERITY[item.severity] || {
             label: typeof item.severity === 'string' ? item.severity : '—',
