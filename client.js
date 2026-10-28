@@ -232,6 +232,7 @@ window.__ModuleLoader__.load({
           {
             role: 'alert',
             style: {
+              flexShrink: 0,
               border: '1px solid var(--dsw-alias-state-error-primary)',
               borderRadius: '8px',
               padding: '6px 8px',
@@ -317,6 +318,7 @@ window.__ModuleLoader__.load({
           'div',
           {
             style: {
+              flexShrink: 0,
               display: 'flex',
               alignItems: 'center',
               gap: '6px',
@@ -341,6 +343,9 @@ window.__ModuleLoader__.load({
             {
               key: item.id,
               style: {
+                // A shrinkable card in a fixed-height column would compress every
+                // row into a sliver instead of overflowing the scroll container.
+                flex: 'none',
                 border: '1px solid var(--dsw-alias-border-l1)',
                 borderRadius: '8px',
                 background: 'var(--dsw-alias-bg-layer-1)',
