@@ -123,6 +123,9 @@ export function openIssueStore(file) {
     'INSERT INTO issue_sessions (session_id, backfilled) VALUES (?, 1) ON CONFLICT(session_id) DO UPDATE SET backfilled = 1',
   )
   const selectTitles = db.prepare('SELECT title FROM issues WHERE session_id = ?')
+  const listSessions = db.prepare(
+    'SELECT session_id, COUNT(*) AS total FROM issues WHERE deleted = 0 GROUP BY session_id ORDER BY total DESC, session_id',
+  )
 
   function withTransaction(run) {
     db.exec('BEGIN')
@@ -149,6 +152,39 @@ export function openIssueStore(file) {
       removed ? 1 : 0,
       removed ? now : null,
     )
+  }
+
+  /** Visible rows of one session, without database ids. */
+  function exportRowList(sessionId) {
+    return selectVisible.all(sessionId).map(row => ({
+      title: row.title,
+      severity: row.severity,
+      status: row.status,
+      where: row.where ?? '',
+      detail: row.detail ?? '',
+      fix: row.fix ?? '',
+    }))
+  }
+
+  /** Inserts entries whose title is not stored yet for that session. */
+  function insertMissing(sessionId, entries) {
+    const known = new Set(selectTitles.all(sessionId).map(row => row.title))
+    const now = Date.now()
+    let imported = 0
+    let skipped = 0
+    withTransaction(() => {
+      for (const entry of entries) {
+        const item = normalizeItem(entry)
+        if (item === undefined || known.has(item.title)) {
+          skipped += 1
+          continue
+        }
+        known.add(item.title)
+        addRow(sessionId, item, false, now)
+        imported += 1
+      }
+    })
+    return { imported, skipped }
   }
 
   return {
@@ -219,14 +255,7 @@ export function openIssueStore(file) {
 
     /** Visible rows of one session, without database ids, for a JSON export. */
     exportRows(sessionId) {
-      return selectVisible.all(sessionId).map(row => ({
-        title: row.title,
-        severity: row.severity,
-        status: row.status,
-        where: row.where ?? '',
-        detail: row.detail ?? '',
-        fix: row.fix ?? '',
-      }))
+      return exportRowList(sessionId)
     },
 
     /**
@@ -235,23 +264,19 @@ export function openIssueStore(file) {
      * file import never replaces the one-time import of older log entries.
      */
     importItems(sessionId, entries) {
-      const known = new Set(selectTitles.all(sessionId).map(row => row.title))
-      const now = Date.now()
-      let imported = 0
-      let skipped = 0
-      withTransaction(() => {
-        for (const entry of entries) {
-          const item = normalizeItem(entry)
-          if (item === undefined || known.has(item.title)) {
-            skipped += 1
-            continue
-          }
-          known.add(item.title)
-          addRow(sessionId, item, false, now)
-          imported += 1
-        }
-      })
-      return { imported, skipped }
+      return insertMissing(sessionId, entries)
+    },
+
+    /** Copies the visible rows of another session into this one, skipping duplicate titles. */
+    copyFrom(targetSessionId, sourceSessionId) {
+      const rows = exportRowList(sourceSessionId)
+      const result = insertMissing(targetSessionId, rows)
+      return { ...result, available: rows.length }
+    },
+
+    /** Sessions that currently hold visible rows, for the cross-conversation picker. */
+    sessionSummaries() {
+      return listSessions.all().map(row => ({ sessionId: row.session_id, count: Number(row.total) }))
     },
 
     remove(id) {

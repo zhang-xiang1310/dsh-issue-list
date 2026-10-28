@@ -162,8 +162,16 @@ window.__ModuleLoader__.load({
       const [menuOpen, setMenuOpen] = React.useState(false)
       const [busy, setBusy] = React.useState(false)
       const [transferNote, setTransferNote] = React.useState(null)
+      const [picker, setPicker] = React.useState(null)
       const fileRef = React.useRef(null)
       const toolbarRef = React.useRef(null)
+
+      let sessionsById
+      try {
+        sessionsById = typeof props.useSessions === 'function' ? props.useSessions((state) => (state && state.byId ? state.byId : undefined)) : undefined
+      } catch {
+        sessionsById = undefined
+      }
 
       React.useEffect(() => {
         if (!menuOpen) return undefined
@@ -277,6 +285,41 @@ window.__ModuleLoader__.load({
         } finally {
           setBusy(false)
         }
+      }
+
+      const openPicker = async () => {
+        setMenuOpen(false)
+        setOpError(null)
+        setTransferNote(null)
+        setPicker({ phase: 'loading', sessions: [], error: null })
+        try {
+          const value = await callApi('sessions', {})
+          setPicker({ phase: 'ready', sessions: Array.isArray(value.sessions) ? value.sessions : [], error: null })
+        } catch (failure) {
+          setPicker({ phase: 'error', sessions: [], error: messageOf(failure) })
+        }
+      }
+
+      const importFromSession = async (sourceSessionId) => {
+        setOpError(null)
+        setBusy(true)
+        try {
+          const value = await callApi('import-session', { sessionId, sourceSessionId })
+          setTransferNote('已从所选会话导入 ' + value.imported + ' 条，跳过重复 ' + value.skipped + ' 条')
+          setPicker(null)
+          await load()
+        } catch (failure) {
+          setOpError('导入失败：' + messageOf(failure))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      /** Conversation title for an id, falling back to the id when the store has not loaded it. */
+      const sessionTitle = (id) => {
+        const row = sessionsById !== undefined && sessionsById !== null ? sessionsById[id] : undefined
+        if (row !== undefined && typeof row.title === 'string' && row.title !== '') return row.title
+        return id
       }
 
       // The pane body is a flex column with `overflow: hidden`, so this element
@@ -409,6 +452,7 @@ window.__ModuleLoader__.load({
                 const input = fileRef.current
                 if (input !== null && input !== undefined) input.click()
               }),
+              menuItem('从其他会话导入', openPicker),
             )
           : null,
         h('input', {
@@ -474,6 +518,73 @@ window.__ModuleLoader__.load({
           },
           content,
         )
+
+      if (picker !== null) {
+        const others = picker.sessions.filter((entry) => entry.sessionId !== sessionId)
+        return shell(
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 } },
+            h(
+              'button',
+              {
+                type: 'button',
+                onClick: () => setPicker(null),
+                style: {
+                  padding: '2px 6px',
+                  border: 0,
+                  borderRadius: '6px',
+                  background: 'transparent',
+                  color: 'var(--dsw-alias-brand-primary)',
+                  font: 'inherit',
+                  fontSize: '12px',
+                  cursor: 'pointer',
+                },
+              },
+              '← 返回清单',
+            ),
+            h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: '11px' } }, '选择来源会话'),
+          ),
+          picker.phase === 'loading'
+            ? h('div', { style: { padding: '16px 2px', color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' } }, '正在读取会话列表…')
+            : picker.phase === 'error'
+              ? notice(picker.error)
+              : others.length === 0
+                ? h('div', { style: centerBox }, h('div', null, '没有其他会话记录过问题'))
+                : others.map((entry) =>
+                    h(
+                      'button',
+                      {
+                        key: entry.sessionId,
+                        type: 'button',
+                        disabled: busy,
+                        onClick: () => importFromSession(entry.sessionId),
+                        style: {
+                          flex: 'none',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '2px',
+                          width: '100%',
+                          padding: '8px 10px',
+                          border: '1px solid var(--dsw-alias-border-l1)',
+                          borderRadius: '8px',
+                          background: 'var(--dsw-alias-bg-layer-1)',
+                          color: 'var(--dsw-alias-label-primary)',
+                          font: 'inherit',
+                          textAlign: 'left',
+                          cursor: busy ? 'default' : 'pointer',
+                        },
+                      },
+                      h('span', { style: { fontWeight: 500, lineHeight: '20px', wordBreak: 'break-word' } }, sessionTitle(entry.sessionId)),
+                      h(
+                        'span',
+                        { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: '11px', wordBreak: 'break-all' } },
+                        entry.count + ' 条 · ' + entry.sessionId,
+                      ),
+                    ),
+                  ),
+        )
+      }
 
       if (phase === 'error') {
         return shell(

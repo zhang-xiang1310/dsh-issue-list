@@ -350,6 +350,17 @@ export function apply(ctx) {
                   Array.isArray(payload.items) ? payload.items : [],
                 )
                 break
+              case 'sessions':
+                value = { sessions: store.sessionSummaries() }
+                break
+              case 'import-session': {
+                const sessionId = requireSessionId(payload)
+                const source = typeof payload.sourceSessionId === 'string' ? payload.sourceSessionId : ''
+                if (source === '') throw new ApiError('bad-request', 'sourceSessionId is required')
+                if (source === sessionId) throw new ApiError('bad-request', 'sourceSessionId must differ from sessionId')
+                value = store.copyFrom(sessionId, source)
+                break
+              }
               default:
                 throw new ApiError('not-found', `unknown issue-list API method "${method}"`, 404)
             }
