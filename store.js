@@ -253,20 +253,6 @@ export function openIssueStore(file) {
       return { imported, backfilled: true }
     },
 
-    /** Visible rows of one session, without database ids, for a JSON export. */
-    exportRows(sessionId) {
-      return exportRowList(sessionId)
-    },
-
-    /**
-     * Appends rows from an external JSON file. Titles already stored for this
-     * session are skipped, and the log-backfill ledger is left untouched so a
-     * file import never replaces the one-time import of older log entries.
-     */
-    importItems(sessionId, entries) {
-      return insertMissing(sessionId, entries)
-    },
-
     /** Copies the visible rows of another session into this one, skipping duplicate titles. */
     copyFrom(targetSessionId, sourceSessionId) {
       const rows = exportRowList(sourceSessionId)

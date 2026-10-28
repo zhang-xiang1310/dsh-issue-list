@@ -11,7 +11,7 @@
  * Schema, ownership and version handling live in `./store.js`.
  */
 
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -166,21 +166,6 @@ function databasePath() {
   return join(dshHome(), 'plugin-data', 'records.db')
 }
 
-/** Where an export is written: the user's Downloads folder. */
-function downloadsDirectory() {
-  return join(homedir(), 'Downloads')
-}
-
-function fileStamp(date) {
-  const pad = (value) => String(value).padStart(2, '0')
-  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
-}
-
-function exportFileName(sessionId, date) {
-  const short = sessionId.replace(/^session-/, '').slice(0, 8).replace(/[^A-Za-z0-9]/g, '') || 'session'
-  return `issues-${short}-${fileStamp(date)}.json`
-}
-
 function requireSessionId(payload) {
   const sessionId = payload !== null && typeof payload === 'object' ? payload.sessionId : undefined
   if (typeof sessionId !== 'string' || sessionId.trim() === '') {
@@ -321,31 +306,6 @@ export function apply(ctx) {
               }
               case 'import':
                 value = store.backfill(
-                  requireSessionId(payload),
-                  Array.isArray(payload.items) ? payload.items : [],
-                )
-                break
-              case 'export': {
-                const sessionId = requireSessionId(payload)
-                const items = store.exportRows(sessionId)
-                const now = new Date()
-                const directory = downloadsDirectory()
-                mkdirSync(directory, { recursive: true })
-                const file = join(directory, exportFileName(sessionId, now))
-                writeFileSync(
-                  file,
-                  JSON.stringify(
-                    { version: 1, sessionId, exportedAt: now.toISOString(), count: items.length, items },
-                    null,
-                    2,
-                  ),
-                  'utf8',
-                )
-                value = { path: file, count: items.length }
-                break
-              }
-              case 'import-file':
-                value = store.importItems(
                   requireSessionId(payload),
                   Array.isArray(payload.items) ? payload.items : [],
                 )

@@ -159,12 +159,9 @@ window.__ModuleLoader__.load({
       const [phase, setPhase] = React.useState('loading')
       const [error, setError] = React.useState(null)
       const [opError, setOpError] = React.useState(null)
-      const [menuOpen, setMenuOpen] = React.useState(false)
       const [busy, setBusy] = React.useState(false)
       const [transferNote, setTransferNote] = React.useState(null)
       const [picker, setPicker] = React.useState(null)
-      const fileRef = React.useRef(null)
-      const toolbarRef = React.useRef(null)
 
       let sessionsById
       try {
@@ -172,17 +169,6 @@ window.__ModuleLoader__.load({
       } catch {
         sessionsById = undefined
       }
-
-      React.useEffect(() => {
-        if (!menuOpen) return undefined
-        const closeOnOutside = (event) => {
-          const host = toolbarRef.current
-          if (host !== null && host !== undefined && event.target instanceof Node && host.contains(event.target)) return
-          setMenuOpen(false)
-        }
-        document.addEventListener('pointerdown', closeOnOutside)
-        return () => document.removeEventListener('pointerdown', closeOnOutside)
-      }, [menuOpen])
 
       let nodes
       try {
@@ -254,41 +240,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const exportIssues = async () => {
-        setMenuOpen(false)
-        setOpError(null)
-        setTransferNote(null)
-        setBusy(true)
-        try {
-          const value = await callApi('export', { sessionId })
-          setTransferNote('已导出 ' + value.count + ' 条到 ' + value.path)
-        } catch (failure) {
-          setOpError('导出失败：' + messageOf(failure))
-        } finally {
-          setBusy(false)
-        }
-      }
-
-      const importIssues = async (file) => {
-        setOpError(null)
-        setTransferNote(null)
-        setBusy(true)
-        try {
-          const parsed = JSON.parse(await file.text())
-          const list = Array.isArray(parsed) ? parsed : parsed !== null && typeof parsed === 'object' && Array.isArray(parsed.items) ? parsed.items : null
-          if (list === null) throw new Error('文件里没有 items 数组')
-          const value = await callApi('import-file', { sessionId, items: list })
-          setTransferNote('导入 ' + value.imported + ' 条，跳过重复 ' + value.skipped + ' 条')
-          await load()
-        } catch (failure) {
-          setOpError('导入失败：' + messageOf(failure))
-        } finally {
-          setBusy(false)
-        }
-      }
-
       const openPicker = async () => {
-        setMenuOpen(false)
         setOpError(null)
         setTransferNote(null)
         setPicker({ phase: 'loading', sessions: [], error: null })
@@ -369,44 +321,17 @@ window.__ModuleLoader__.load({
         fontSize: '12px',
       }
 
-      const menuItem = (label, onClick) =>
-        h(
-          'button',
-          {
-            type: 'button',
-            role: 'menuitem',
-            disabled: busy,
-            onClick,
-            style: {
-              display: 'block',
-              width: '100%',
-              padding: '6px 8px',
-              border: 0,
-              borderRadius: '6px',
-              background: 'transparent',
-              color: 'var(--dsw-alias-label-primary)',
-              font: 'inherit',
-              fontSize: '12px',
-              textAlign: 'left',
-              cursor: busy ? 'default' : 'pointer',
-            },
-          },
-          label,
-        )
-
       const toolbar = h(
         'div',
-        { ref: toolbarRef, style: { position: 'relative', marginLeft: 'auto' } },
+        { style: { marginLeft: 'auto' } },
         h(
           'button',
           {
             type: 'button',
-            title: '导入 / 导出',
-            'aria-label': '导入 / 导出',
-            'aria-haspopup': 'menu',
-            'aria-expanded': menuOpen,
+            title: '从其他会话导入',
+            'aria-label': '从其他会话导入',
             disabled: busy,
-            onClick: () => setMenuOpen((open) => !open),
+            onClick: openPicker,
             style: {
               display: 'flex',
               alignItems: 'center',
@@ -424,48 +349,6 @@ window.__ModuleLoader__.load({
           },
           TransferIcon(),
         ),
-        menuOpen
-          ? h(
-              'div',
-              {
-                role: 'menu',
-                style: {
-                  position: 'absolute',
-                  top: '100%',
-                  right: 0,
-                  zIndex: 20,
-                  marginTop: '4px',
-                  minWidth: '132px',
-                  padding: '4px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '2px',
-                  border: '1px solid var(--dsw-alias-border-l1)',
-                  borderRadius: '8px',
-                  background: 'var(--dsw-alias-bg-layer-1)',
-                  boxShadow: '0 6px 16px rgba(0, 0, 0, 0.18)',
-                },
-              },
-              menuItem('导出 JSON', exportIssues),
-              menuItem('导入 JSON', () => {
-                setMenuOpen(false)
-                const input = fileRef.current
-                if (input !== null && input !== undefined) input.click()
-              }),
-              menuItem('从其他会话导入', openPicker),
-            )
-          : null,
-        h('input', {
-          ref: fileRef,
-          type: 'file',
-          accept: '.json,application/json',
-          style: { display: 'none' },
-          onChange: (event) => {
-            const file = event.target.files && event.target.files[0]
-            event.target.value = ''
-            if (file) importIssues(file)
-          },
-        }),
       )
 
       /** One frame for every state, so the transfer button is reachable even when the list is empty. */
