@@ -1,9 +1,12 @@
 {
   "name": "@local/dsh-issue-list",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Stores issues the agent found but did not fix in a local SQLite database and renders them in a right-sidebar tab.",
   "type": "module",
+  "engines": {
+    "dsh": "^0.3.0-rc.5 || ^0.4.0-rc.2 || ^0.4.1-alpha.1"
+  },
   "main": "index.js",
   "icon": "icon.svg",
   "exports": {

@@ -73,49 +73,55 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** Reads this conversation's `report_issues` calls in log order; used only for the one-time migration. */
-    function readIssues(nodes) {
+    /**
+     * Reads this conversation's `report_issues` calls from the live Chat snapshot;
+     * used only for the one-time migration into the database.
+     * `ChatSnapshot.legacy` was removed in DSH 0.4: tool rows now live in the
+     * `tool-call` nodes' `data.root` and keep nested PTC calls in `subCalls`.
+     */
+    function readIssues(store) {
       const out = []
-      if (!Array.isArray(nodes)) return out
-      for (const node of nodes) collectIssues(node, out)
+      if (store === null || typeof store !== 'object' || typeof store.values !== 'function') return out
+      for (const node of store.values()) {
+        if (node === null || typeof node !== 'object' || node.kind !== 'tool-call') continue
+        collectIssues(node.data && node.data.root, out)
+      }
       return out
     }
 
-    /** Visits one Tool node and every nested PTC sub-call it carries. */
-    function collectIssues(node, out) {
-      if (node === null || typeof node !== 'object') return
-      // A settled Tool node carries the call under `call`; a running one carries it at the top level.
-      const call = node.call !== null && typeof node.call === 'object' ? node.call : null
-      const name = call !== null && typeof call.name === 'string' ? call.name : node.name
-      if (name === TOOL_NAME) {
-        const argsRaw = call !== null && typeof call.argsRaw === 'string' ? call.argsRaw : node.argsRaw
-        if (typeof argsRaw === 'string') {
-          let args
-          try {
-            args = JSON.parse(argsRaw)
-          } catch {
-            args = null
-          }
-          if (args !== null && typeof args === 'object' && Array.isArray(args.items)) {
-            for (const item of args.items) {
-              if (item === null || typeof item !== 'object') continue
-              const title = text(item.title)
-              if (title === '') continue
-              out.push({
-                key: String(node.callId) + ':' + out.length,
-                title,
-                severity: item.severity,
-                status: item.status,
-                where: text(item.where),
-                detail: text(item.detail),
-                fix: text(item.fix),
-              })
-            }
+    /** Visits one tool call block and every nested PTC sub-call it carries. */
+    function collectIssues(block, out) {
+      if (block === null || typeof block !== 'object') return
+      // A settled block carries the raw call head under `call`; a dispatched one carries `argsRaw` itself.
+      const call = block.call !== null && typeof block.call === 'object' ? block.call : null
+      const name = typeof block.name === 'string' ? block.name : call !== null && typeof call.name === 'string' ? call.name : ''
+      const argsRaw = typeof block.argsRaw === 'string' ? block.argsRaw : call !== null && typeof call.argsRaw === 'string' ? call.argsRaw : undefined
+      if (name === TOOL_NAME && typeof argsRaw === 'string') {
+        let args
+        try {
+          args = JSON.parse(argsRaw)
+        } catch {
+          args = null
+        }
+        if (args !== null && typeof args === 'object' && Array.isArray(args.items)) {
+          for (const item of args.items) {
+            if (item === null || typeof item !== 'object') continue
+            const title = text(item.title)
+            if (title === '') continue
+            out.push({
+              key: String(block.callId) + ':' + out.length,
+              title,
+              severity: item.severity,
+              status: item.status,
+              where: text(item.where),
+              detail: text(item.detail),
+              fix: text(item.fix),
+            })
           }
         }
       }
-      if (Array.isArray(node.subCalls)) {
-        for (const child of node.subCalls) collectIssues(child, out)
+      if (Array.isArray(block.subCalls)) {
+        for (const child of block.subCalls) collectIssues(child, out)
       }
     }
 
@@ -175,15 +181,25 @@ window.__ModuleLoader__.load({
         state && Array.isArray(state.archivedSessionIds) ? state.archivedSessionIds : [],
       )
 
-      let nodes
+      // Select a stable string signature: the store object itself keeps its identity
+      // while tool calls settle, so selecting it alone would not re-run the migration.
+      let migratedSignature = '[]'
       try {
-        nodes = typeof props.useChat === 'function' ? props.useChat((state) => (state && state.legacy ? state.legacy.nodes : undefined)) : undefined
+        migratedSignature = typeof props.useChat === 'function'
+          ? props.useChat((state) => JSON.stringify(readIssues(state && state.nodes)))
+          : '[]'
       } catch {
-        nodes = undefined
+        migratedSignature = '[]'
       }
-      const nodesRef = React.useRef(undefined)
-      nodesRef.current = nodes
-      const nodeCount = Array.isArray(nodes) ? nodes.length : 0
+      let migratedItems = []
+      try {
+        const parsed = JSON.parse(migratedSignature)
+        if (Array.isArray(parsed)) migratedItems = parsed
+      } catch {
+        migratedItems = []
+      }
+      const migratedRef = React.useRef([])
+      migratedRef.current = migratedItems
 
       const load = React.useCallback(async () => {
         if (typeof sessionId !== 'string' || sessionId === '') {
@@ -194,7 +210,7 @@ window.__ModuleLoader__.load({
         try {
           let value = await callApi('list', { sessionId })
           if (value.backfilled !== true) {
-            const fromLog = readIssues(nodesRef.current)
+            const fromLog = migratedRef.current
             if (fromLog.length > 0) {
               const legacyHidden = readLegacyHidden(sessionId)
               const payload = fromLog.map((item) => ({
@@ -223,7 +239,7 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         load()
-      }, [load, nodeCount])
+      }, [load, migratedSignature])
 
       const toggle = (key) => {
         setOpenKeys((prev) => {
