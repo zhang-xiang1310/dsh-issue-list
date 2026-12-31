@@ -170,6 +170,11 @@ window.__ModuleLoader__.load({
         sessionsById = undefined
       }
 
+      /** Archived conversations are not offered as an import source. */
+      const archivedIds = props.useWorkspaces((state) =>
+        state && Array.isArray(state.archivedSessionIds) ? state.archivedSessionIds : [],
+      )
+
       let nodes
       try {
         nodes = typeof props.useChat === 'function' ? props.useChat((state) => (state && state.legacy ? state.legacy.nodes : undefined)) : undefined
@@ -266,6 +271,27 @@ window.__ModuleLoader__.load({
           setBusy(false)
         }
       }
+
+      /**
+       * Import sources, most recently updated conversation first. Archived
+       * conversations are left out; a conversation the client list does not
+       * carry has no known update time and keeps the store's order at the end.
+       */
+      const pickerRows = React.useMemo(() => {
+        if (picker === null) return []
+        const archived = new Set(archivedIds)
+        const known = []
+        const unknown = []
+        for (const entry of picker.sessions) {
+          if (entry.sessionId === sessionId || archived.has(entry.sessionId)) continue
+          const row = sessionsById !== undefined && sessionsById !== null ? sessionsById[entry.sessionId] : undefined
+          const updatedAt = row !== undefined && typeof row.updatedAt === 'number' ? row.updatedAt : undefined
+          if (updatedAt === undefined) unknown.push(entry)
+          else known.push({ entry, updatedAt })
+        }
+        known.sort((left, right) => right.updatedAt - left.updatedAt)
+        return known.map((item) => item.entry).concat(unknown)
+      }, [archivedIds, picker, sessionId, sessionsById])
 
       /** Conversation title for an id, falling back to the id when the store has not loaded it. */
       const sessionTitle = (id) => {
@@ -403,7 +429,6 @@ window.__ModuleLoader__.load({
         )
 
       if (picker !== null) {
-        const others = picker.sessions.filter((entry) => entry.sessionId !== sessionId)
         return shell(
           h(
             'div',
@@ -432,9 +457,9 @@ window.__ModuleLoader__.load({
             ? h('div', { style: { padding: '16px 2px', color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' } }, '正在读取会话列表…')
             : picker.phase === 'error'
               ? notice(picker.error)
-              : others.length === 0
+              : pickerRows.length === 0
                 ? h('div', { style: centerBox }, h('div', null, '没有其他会话记录过问题'))
-                : others.map((entry) =>
+                : pickerRows.map((entry) =>
                     h(
                       'button',
                       {

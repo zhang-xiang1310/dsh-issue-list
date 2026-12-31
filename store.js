@@ -124,7 +124,7 @@ export function openIssueStore(file) {
   )
   const selectTitles = db.prepare('SELECT title FROM issues WHERE session_id = ?')
   const listSessions = db.prepare(
-    'SELECT session_id, COUNT(*) AS total FROM issues WHERE deleted = 0 GROUP BY session_id ORDER BY total DESC, session_id',
+    'SELECT session_id, COUNT(*) AS total FROM issues WHERE deleted = 0 GROUP BY session_id ORDER BY session_id',
   )
 
   function withTransaction(run) {
